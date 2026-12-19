@@ -1,0 +1,1 @@
+{"dependencies":{"@forge/api":"^8.5.0","@forge/bridge":"7.3.0","@forge/react":"12.5.0","@forge/resolver":"2.0.2","react":"^18.2.0"},"main":"src/index.js","name":"secondeyes","private":true,"scripts":{"lint":"forge lint","test":"node --test test/heuristic.test.mjs test/handlers.test.mjs test/trigger.test.mjs"},"type":"module","version":"0.1.0"}

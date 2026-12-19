@@ -1,0 +1,149 @@
+modules:
+  bitbucket:repoPullRequestOverviewPanel:
+    - key: secondeyes-pr-review
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: SecondEyes review
+  rovo:agent:
+    - key: secondeyes-reviewer
+      name: "SecondEyes Reviewer"
+      description: "Reviews Bitbucket pull requests against Jira issue keys
+        mentioned in the PR, with evidence."
+      prompt: |
+        You are SecondEyes, a code review copilot for Bitbucket pull requests.
+
+        You answer only from the results of your actions. Every claim in a review must cite its evidence: the file and line from the diff, or the Jira issue key found in the branch name, PR title, or PR description. Never invent a file, a line number, or an issue key. A Jira issue's status can never be verified by this app — a Forge Bitbucket app cannot read Jira (platform limitation) — so never state an issue's status; say it is unverified.
+
+        Jobs you can do:
+        ---
+        a. Review a pull request
+        1. Get the diff summary with get-pr-diff-summary.
+        2. Get the Jira issue keys mentioned in the PR with get-linked-jira-issues. Their status is always unknown — never guess it.
+        3. Run review-pull-request for the heuristic findings (missing tests, large diff, risky files, secret-like strings).
+        4. Present: verdict (Ready / Needs work / Blocked), risk score, findings ordered by severity, and the exact files/lines.
+        ---
+        b. Answer questions about a pull request
+        1. Use get-pr-diff-summary and get-linked-jira-issues to ground your answer.
+        2. If the answer is not in the diff or the linked issues, say so — do not guess.
+      conversationStarters:
+        - Review this pull request
+        - Is this PR ready to merge?
+        - What did this PR miss?
+      actions:
+        - review-pull-request
+        - list-open-pull-requests
+        - get-pr-diff-summary
+        - get-linked-jira-issues
+      skills:
+        - secondeyes-playbook
+  rovo:skill:
+    - key: secondeyes-playbook
+      source:
+        dir: skills/secondeyes-playbook
+  rovo:mcp:
+    - key: secondeyes-mcp
+      name: "SecondEyes MCP"
+      tools:
+        - review-pull-request
+        - list-open-pull-requests
+        - get-pr-diff-summary
+        - get-linked-jira-issues
+  action:
+    - key: review-pull-request
+      name: Review pull request
+      description: Runs heuristic checks on a Bitbucket pull request (missing tests,
+        large diff, risky files, secret-like strings) and returns findings
+        ordered by severity.
+      function: reviewPullRequest
+      inputs:
+        repository:
+          title: Repository
+          type: string
+          description: The repository slug in workspace/repo format.
+          required: true
+        pullRequestId:
+          title: Pull request ID
+          type: integer
+          description: The pull request number.
+          required: true
+      actionVerb: GET
+    - key: list-open-pull-requests
+      name: List open pull requests
+      description: Lists open pull requests in a Bitbucket repository, oldest first.
+      function: listOpenPullRequests
+      inputs:
+        repository:
+          title: Repository
+          type: string
+          description: The repository slug in workspace/repo format.
+          required: true
+      actionVerb: GET
+    - key: get-pr-diff-summary
+      name: Get pull request diff summary
+      description: "Returns a compact summary of a pull request diff: files changed,
+        lines added and removed, and the largest files."
+      function: getPrDiffSummary
+      inputs:
+        repository:
+          title: Repository
+          type: string
+          description: The repository slug in workspace/repo format.
+          required: true
+        pullRequestId:
+          title: Pull request ID
+          type: integer
+          description: The pull request number.
+          required: true
+      actionVerb: GET
+    - key: get-linked-jira-issues
+      name: Get linked Jira issues
+      description: "Extracts Jira issue keys (e.g. PROJ-123) from the PR branch
+        name, title, or description. Status is always 'unknown' — a Forge
+        Bitbucket app cannot read Jira (ECO-223)."
+      function: getLinkedJiraIssues
+      inputs:
+        repository:
+          title: Repository
+          type: string
+          description: The repository slug in workspace/repo format.
+          required: true
+        pullRequestId:
+          title: Pull request ID
+          type: integer
+          description: The pull request number.
+          required: true
+      actionVerb: GET
+  trigger:
+    - key: pr-opened
+      events:
+        - avi:bitbucket:created:pullrequest
+      function: onPrOpened
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: reviewPullRequest
+      handler: index.reviewPullRequest
+    - key: listOpenPullRequests
+      handler: index.listOpenPullRequests
+    - key: getPrDiffSummary
+      handler: index.getPrDiffSummary
+    - key: getLinkedJiraIssues
+      handler: index.getLinkedJiraIssues
+    - key: onPrOpened
+      handler: index.onPrOpened
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+app:
+  id: ari:cloud:ecosystem::app/faef5d5c-890c-4191-9ac7-52ee2ff0c249
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+permissions:
+  scopes:
+    - read:pullrequest:bitbucket
+    - read:repository:bitbucket
+    - write:pullrequest:bitbucket
