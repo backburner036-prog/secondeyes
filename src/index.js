@@ -5,18 +5,29 @@
 // Forge runtime: the panel resolver, the four Rovo/MCP actions, and the
 // PR-opened trigger.
 //
-// M0/M1 honesty rule: the four actions and the panel resolver below only
-// run the engine when the caller already supplied the PR data — with no
-// data they return empty findings plus a `note` explaining what is
-// missing, and never invent a review. The exception is the PR-opened
-// trigger (onPrOpened, wired in ./trigger.js): it fetches the PR itself
-// through the Forge Bitbucket API (api.asApp()) and posts a real review
-// comment. The engine itself already runs for real whenever a payload
-// carries { diff, linkedIssues } or { diff, prMeta } (see the unit tests).
+// Every handler works the same way: the PR data is fetched through the
+// Forge Bitbucket API (api.asApp(), the installed scopes) by the fetch
+// layer in ./trigger.js, and only then does the engine run — nothing is
+// invented. The four actions answer a failed call with an explicit error
+// shape { ok: false, error: { code, message } } that carries no verdict at
+// all, so a failure can never be mistaken for a "Ready" review.
+//
+// Honesty rules that hold everywhere: a finding never contains a
+// secret-like value, and a Jira issue's status is never claimed (a Forge
+// Bitbucket app cannot read Jira — ECO-223).
 import api from '@forge/api';
 import ResolverModule from '@forge/resolver';
-import { reviewFromPayload, summarizeDiff, extractLinkedIssues } from './heuristic.js';
-import { reviewPrWithClient, fetchPrReview, extractPanelTarget } from './trigger.js';
+import { reviewFromPayload } from './heuristic.js';
+import {
+  reviewPrWithClient,
+  fetchPrReview,
+  extractPanelTarget,
+  resolveActionTarget,
+  fetchOpenPullRequests,
+  fetchPrDiffSummary,
+  fetchPrLinkedIssues,
+} from './trigger.js';
+
 
 // @forge/resolver ships a CommonJS build whose default export resolves
 // differently per loader: Forge's bundler hands us the Resolver class
@@ -27,7 +38,9 @@ const Resolver = typeof ResolverModule === 'function'
   ? ResolverModule
   : ResolverModule.default;
 
+
 const resolver = new Resolver();
+
 
 resolver.define('getReview', async (req) => {
   // Panel fix (19 Dec 2026): the panel used to invoke with no payload and
@@ -56,74 +69,95 @@ resolver.define('getReview', async (req) => {
   }
 });
 
+
 export const handler = resolver.getDefinitions();
+
 
 // Action handlers. Each one is wired to an `action` module in manifest.yml
 // and is also exposed to external coding agents through the `rovo:mcp` module.
 //
-// Forge action handlers receive (payload, context); payload is the inputs
-// object declared in the manifest (repository, pullRequestId). In M1 the
-// fetch layer reads the diff / PR metadata from Bitbucket with .asUser()
-// and feeds them to the engine. Until then, the handlers below only run
-// the engine when the caller already supplied the data.
-export async function reviewPullRequest(payload) {
-  return reviewFromPayload(payload);
+// Forge action handlers receive (payload, context): payload is the inputs
+// object declared in the manifest (repository, pullRequestId), context is
+// the Forge invocation context. resolveActionTarget (./trigger.js) turns
+// the inputs into { workspace, repository, pullRequestId }: `repository`
+// is "workspace/repo", as the manifest documents, and the context only
+// supplies the workspace when `repository` is a bare repo slug. The data
+// is then fetched with api.asApp() over the same read-only routes the
+// trigger and the panel use. No action ever writes to Bitbucket.
+//
+// Failure shape (shared by all four):
+//   { ok: false, error: { code, message, status? } }
+//     invalid-input — the inputs do not identify a repository / PR. No
+//                     Bitbucket call is made.
+//     not-found     — Bitbucket answered 404 (unknown repo or PR id).
+//     forbidden     — Bitbucket answered 401/403 (scopes / installation).
+//     fetch-failed  — anything else (network, 5xx, malformed response).
+// An error carries no verdict, findings or summary — it can never be
+// mistaken for a review. Success shape: { ok: true, ...data }.
+export async function reviewPullRequest(payload, context) {
+  // The same read-only fetch + engine run the panel resolver uses:
+  // verdict, risk score, findings with file:line, linked issues.
+  const resolved = resolveActionTarget(payload, context);
+  if (!resolved.ok) return resolved;
+  return runAction(() => fetchPrReview(api.asApp(), resolved.target));
 }
 
-export async function listOpenPullRequests(payload) {
-  // TODO (M1): fetch open PRs from Bitbucket via .asUser() using
-  // payload.repository, oldest first. Empty result is honest: no data has
-  // been fetched yet, so nothing is listed.
-  return {
-    pullRequests: [],
-    note: 'TODO (M1): fetch open pull requests from Bitbucket via .asUser() — no data fetched yet.',
-  };
+
+export async function listOpenPullRequests(payload, context) {
+  // Open PRs of the repository, oldest first, compact fields only.
+  const resolved = resolveActionTarget(payload, context, { needPullRequestId: false });
+  if (!resolved.ok) return resolved;
+  return runAction(() => fetchOpenPullRequests(api.asApp(), resolved.target));
 }
 
-export async function getPrDiffSummary(payload) {
-  // If the caller already supplied a diff (tests, or the M1 fetch layer),
-  // the summary is computed for real. Otherwise the empty shape + note.
-  const input = (payload && typeof payload === 'object') ? payload : {};
-  if (input.diff && Array.isArray(input.diff.files)) {
-    return summarizeDiff(input.diff);
-  }
-  return {
-    filesChanged: 0,
-    linesAdded: 0,
-    linesRemoved: 0,
-    largestFiles: [],
-    note: 'TODO (M1): fetch the PR diff from Bitbucket via .asUser() — no data fetched yet.',
-  };
+
+export async function getPrDiffSummary(payload, context) {
+  // Files changed, lines added/removed, largest files — from the diffstat.
+  const resolved = resolveActionTarget(payload, context);
+  if (!resolved.ok) return resolved;
+  return runAction(() => fetchPrDiffSummary(api.asApp(), resolved.target));
 }
 
-export async function getLinkedJiraIssues(payload) {
-  // Issue keys are extracted from the PR's own metadata (branch, title,
-  // description) — never from the Jira API: a Forge Bitbucket app cannot
-  // read Jira (workspace scopes cannot be used with site scopes, ECO-223).
-  // Status is always 'unknown'; a supplied status is never trusted, it is
-  // normalised to 'unknown' so no answer can claim a verified status.
-  const input = (payload && typeof payload === 'object') ? payload : {};
-  if (input.prMeta && typeof input.prMeta === 'object') {
-    return {
-      issues: extractLinkedIssues(input.prMeta),
-      note: 'Issue keys were extracted from the PR branch, title, and description. Status is always unknown — a Forge Bitbucket app cannot read Jira.',
-    };
-  }
-  if (Array.isArray(input.linkedIssues)) {
-    return {
-      issues: input.linkedIssues.map((issue) => ({
-        key: issue.key,
-        status: 'unknown',
-        source: issue.source || 'supplied',
-      })),
-      note: 'Status is always unknown — a Forge Bitbucket app cannot read Jira, so a supplied status is never trusted.',
-    };
-  }
-  return {
-    issues: [],
-    note: 'TODO (M1): fetch the PR metadata (branch, title, description) from Bitbucket via .asUser() and pass { prMeta } — issue keys are extracted from there, never from the Jira API.',
-  };
+
+export async function getLinkedJiraIssues(payload, context) {
+  // Issue keys from the PR branch, title and description — never from the
+  // Jira API. Every status is 'unknown' by construction (extractLinkedIssues).
+  const resolved = resolveActionTarget(payload, context);
+  if (!resolved.ok) return resolved;
+  return runAction(() => fetchPrLinkedIssues(api.asApp(), resolved.target));
 }
+
+
+// Runs one action fetch and normalises its outcome: { ok: true, ...data }
+// on success, the error shape above when the fetch throws. api.asApp() is
+// called inside the try, so a call outside the Forge runtime is reported
+// the same way instead of throwing.
+async function runAction(fetch) {
+  try {
+    return { ok: true, ...(await fetch()) };
+  } catch (error) {
+    return actionFailure(error);
+  }
+}
+
+
+function actionFailure(error) {
+  const message = error && error.message ? error.message : String(error);
+  const status = error && Number.isInteger(error.status) ? error.status : null;
+  if (status === 404) {
+    return actionError('not-found', 'Bitbucket returned 404 — check that repository is a real "workspace/repo" the app can see, and that the pull request id exists in it.', { status });
+  }
+  if (status === 401 || status === 403) {
+    return actionError('forbidden', `Bitbucket rejected the request (status ${status}) — check that the app is installed on that workspace with read:pullrequest:bitbucket.`, { status });
+  }
+  return actionError('fetch-failed', `SecondEyes could not fetch data from Bitbucket: ${message}`);
+}
+
+
+function actionError(code, message, extra = {}) {
+  return { ok: false, error: { code, message, ...extra } };
+}
+
 
 // Trigger handler: runs when a pull request is created. The real work
 // lives in ./trigger.js: it fetches the PR metadata + diff through the
@@ -167,12 +201,13 @@ export async function onPrOpened(event, _context) {
   }
 }
 
+
 // Minimal event label for logs: PR number + repo slug only. Never the
 // diff, the description, or anything that could carry a secret.
 function describeEventForLog(event) {
   const input = (event && typeof event === 'object') ? event : {};
   const data = (input.event && typeof input.event === 'object') ? input.event : input;
-  const prId = (data.pullrequest && typeof data.pullrequest.id !== 'undefined')
+  const prId = (data.pullrequest && data.pullrequest.id !== 'undefined')
     ? data.pullrequest.id
     : '?';
   const repo = (data.repository && typeof data.repository.full_name === 'string')

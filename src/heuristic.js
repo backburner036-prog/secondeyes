@@ -16,8 +16,11 @@
 //   - A finding NEVER contains a secret. When a secret-like string is
 //     detected, the message names the pattern ("possible AWS access key")
 //     and never echoes the matched value itself.
-//   - The engine never invents data. If it is handed an empty diff it
-//     returns an empty result, not a guess.
+//   - The engine never invents data, and it never fills a gap with "Ready".
+//     Handed an empty diff it returns NO verdict (verdict: null plus a
+//     note). A file too large to scan fully is cut at MAX_ADDED_LINES_PER_FILE
+//     and reported as such (`partial`, `truncatedFiles`, a `file-truncated`
+//     finding) — and a partial review is never "Ready".
 //
 // Input shapes (plain objects, produced by the Bitbucket fetch layer in M1):
 //   diff = {
@@ -47,8 +50,8 @@
 //
 // Output shape:
 //   {
-//     verdict: 'Ready' | 'Needs work' | 'Blocked',
-//     riskScore: 0..100,
+//     verdict: 'Ready' | 'Needs work' | 'Blocked' | null, // null = no verdict
+//     riskScore: 0..100 | null,                           // null = no verdict
 //     findings: [
 //       { severity: 'critical'|'high'|'medium'|'low',
 //         rule: 'large-diff',           // stable rule id, for tests and UI
@@ -56,14 +59,20 @@
 //         line: 1,                      // evidence: line number (>= 1)
 //         message: '...' }              // human-readable, no secrets inside
 //     ],
-//     summary: { filesChanged, linesAdded, linesRemoved, largestFiles }
+//     summary: { filesChanged, linesAdded, linesRemoved, largestFiles },
+//     partial: false | true,            // true: some file(s) were only partly scanned
+//     truncatedFiles: [                 // one entry per truncated file, else []
+//       { path, scannedLines, totalLines, firstUnscannedLine }
+//     ],
+//     note: '...'                      // only present when verdict is null
 //   }
 
 // ---------------------------------------------------------------------------
 // Scoring. Weights are deliberately simple and documented here so a reviewer
 // can sanity-check them at a glance. The score is informational: the verdict
-// is decided by the worst severity present, with one safety net (a very high
-// score from many medium findings still forces "Needs work").
+// is decided by the worst severity present, with two safety nets (a very high
+// score from many medium findings, or a review that could not scan
+// everything, still forces "Needs work").
 // ---------------------------------------------------------------------------
 export const SEVERITY_WEIGHTS = {
   critical: 40,
@@ -83,6 +92,15 @@ export const VERY_LARGE_DIFF_LINES = 1000;
 // routine dependency bump is small, a 500-line lockfile change usually means
 // a major version jump or a vendored dependency.
 export const LARGE_LOCKFILE_LINES = 500;
+
+// Guard rail: at most this many added lines per file are inspected for
+// secret-like strings. A file with more is cut at this line and reported as
+// partially scanned (`partial: true`, a `file-truncated` finding), and the
+// verdict can never be "Ready" — the unscanned lines are unknown, not clean.
+// The number sits above VERY_LARGE_DIFF_LINES on purpose: a file this size
+// already makes the diff "very large", so the cut bounds the work and says
+// what was not read; it never turns a clean review into a failing one.
+export const MAX_ADDED_LINES_PER_FILE = 2000;
 
 // Severity order, used to sort findings worst-first.
 const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -182,6 +200,14 @@ const RISKY_FILE_RULES = [
 // show. The message NEVER includes the matched text: findings are shown in
 // the PR panel and in Rovo answers, and echoing a secret there would spread
 // it further.
+//
+// `valueGroup` is the capture group that holds the candidate secret VALUE
+// (0 = the whole match). `valueFiltered` marks the rules whose value is
+// checked against the placeholder list (isLikelyPlaceholder). The structural
+// patterns — AWS key, private key, GitHub and Slack tokens — are never
+// filtered: a value with the exact shape of a live credential is reported
+// whatever words surround it, except for AWS's own documentation key (see
+// isSuppressedSecretMatch).
 // ---------------------------------------------------------------------------
 const SECRET_PATTERNS = [
   {
@@ -190,15 +216,17 @@ const SECRET_PATTERNS = [
     // AWS access key IDs always start with AKIA and are 20 chars long.
     // This is a structural match, so it is reported as critical. The one
     // famous exception is AWS's own documentation example
-    // (AKIAIOSFODNN7EXAMPLE) — lines containing "EXAMPLE" are skipped, see
-    // isLikelyPlaceholder below.
+    // (AKIAIOSFODNN7EXAMPLE) — skipped by exact value in
+    // isSuppressedSecretMatch, never by the word "EXAMPLE" on the line.
     pattern: /AKIA[0-9A-Z]{16}/,
+    valueGroup: 0,
     message: 'Possible AWS access key ID in an added line — rotate it if it is real, then remove it from the history.',
   },
   {
     rule: 'possible-private-key',
     severity: 'critical',
     pattern: /-----BEGIN (RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----/,
+    valueGroup: 0,
     message: 'Private key material in an added line — never commit private keys; rotate the key if it was ever real.',
   },
   {
@@ -206,27 +234,33 @@ const SECRET_PATTERNS = [
     severity: 'critical',
     // GitHub personal access tokens (classic format) start with ghp_.
     pattern: /ghp_[A-Za-z0-9]{20,}/,
+    valueGroup: 0,
     message: 'Possible GitHub personal access token in an added line — revoke it if it is real.',
   },
   {
     rule: 'possible-slack-token',
     severity: 'critical',
     pattern: /xox[baprs]-[A-Za-z0-9-]{10,}/,
+    valueGroup: 0,
     message: 'Possible Slack token in an added line — revoke it if it is real.',
   },
   {
     rule: 'possible-secret-assignment',
     severity: 'high',
     // A named secret assigned a quoted value of 8+ characters, e.g.
-    // password = "hunter2-hunter2". Quoted values are usually real values,
-    // not placeholders — placeholders are filtered by isLikelyPlaceholder.
-    pattern: /(api[_-]?key|apikey|secret|password|passwd|pwd|token|client_secret)\s*[:=]\s*['"][^'"]{8,}['"]/i,
+    // password = "hunter2-hunter2". The value itself (capture group 2) is
+    // what the placeholder check looks at — never the rest of the line.
+    pattern: /(api[_-]?key|apikey|secret|password|passwd|pwd|token|client_secret)\s*[:=]\s*['"]([^'"]{8,})['"]/i,
+    valueGroup: 2,
+    valueFiltered: true,
     message: 'A secret-like value is assigned in an added line — move it to a secret store instead of the source.',
   },
   {
     rule: 'possible-bearer-token',
     severity: 'high',
-    pattern: /Bearer\s+[A-Za-z0-9\-_.]{20,}/,
+    pattern: /Bearer\s+([A-Za-z0-9\-_.]{20,})/,
+    valueGroup: 1,
+    valueFiltered: true,
     message: 'Possible bearer token in an added line — check whether a live credential was pasted here.',
   },
   {
@@ -234,26 +268,82 @@ const SECRET_PATTERNS = [
     severity: 'medium',
     // Same idea without quotes, needing a longer value to be worth flagging.
     // This is deliberately "medium": unquoted assignments are often
-    // environment references (e.g. token = $TOKEN) or placeholders.
-    pattern: /(api[_-]?key|secret|token)\s*[:=]\s*[^\s'"]{16,}/i,
+    // environment references (e.g. token = $TOKEN) or placeholders — both
+    // are recognised on the VALUE by isLikelyPlaceholder.
+    pattern: /(api[_-]?key|secret|token)\s*[:=]\s*([^\s'"]{16,})/i,
+    valueGroup: 2,
+    valueFiltered: true,
     message: 'Possible secret assigned without quotes — confirm this is not a live credential.',
   },
-];
+].map((secret) => ({
+  ...secret,
+  // checkSecretPatterns walks every match on a line with matchAll, which
+  // needs the global flag. The pattern itself stays stateless (no `g`), so
+  // .test() on it keeps behaving the same.
+  patternGlobal: new RegExp(secret.pattern.source, `${secret.pattern.flags}g`),
+}));
 
-// Words that mark a matched value as a placeholder, example or dummy, not a
-// live secret. Matching is deliberately generous: a false negative here
-// (skipping a real secret that happens to say "test") is less likely than a
-// false positive from example code, and the structural patterns above
-// (AWS key, private key, GitHub/Slack tokens) are not filtered by this list
-// except for the AWS documentation example.
-const PLACEHOLDER_MARKERS = [
-  'example', 'placeholder', 'xxx', 'changeme', 'your_', 'your-',
-  'test', 'dummy', 'fake', 'todo', '***', '<',
-];
+// AWS's own documentation access key id (the famous "EXAMPLE" key). Only
+// this exact value is skipped by the AWS rule.
+const AWS_DOC_EXAMPLE_KEY = 'AKIAIOSFODNN7EXAMPLE';
 
-function isLikelyPlaceholder(line) {
-  const lower = line.toLowerCase();
-  return PLACEHOLDER_MARKERS.some((marker) => lower.includes(marker));
+// ---------------------------------------------------------------------------
+// Placeholder detection — runs on the candidate secret VALUE, never on the
+// whole line.
+//
+// An earlier version lower-cased the WHOLE LINE and looked for markers as
+// plain substrings. That skipped real secrets whenever an unrelated word
+// happened to contain one ("latest" and "contest" contain "test", any
+// HTML/JSX tag or `a < b` contains "<", and a trailing "// TODO" comment hid
+// every assignment on that line), and it was a free evasion: appending
+// "test" or "<" to a line switched the secret check off.
+//
+// A value is a placeholder, an example or a reference when:
+//   - it is empty (nothing to report);
+//   - it is masked ("***", "xxxxxxxx", "xxxx-xxxx-xxxx");
+//   - it is a bracketed placeholder ("<token>", "<your-key-here>",
+//     "{{ vault.secret }}", "{token}", "[token]");
+//   - it is an environment / template reference ($TOKEN, ${TOKEN},
+//     process.env.X, os.environ[...], getenv(...));
+//   - or one of its tokens IS a placeholder word. Tokens are the maximal
+//     runs of letters and digits, so only a whole token counts: the
+//     "example" in "example-password-123" is a placeholder word, the "test"
+//     inside "latest" or "contest" is not.
+// ---------------------------------------------------------------------------
+const PLACEHOLDER_TOKENS = new Set([
+  'example', 'placeholder', 'changeme', 'your', 'test', 'dummy', 'fake', 'todo',
+]);
+// Masked values (checked against the lower-cased value).
+const MASKED_VALUE_PATTERN = /^(?:\*{3,}|[x\W_]*x{3,}[x\W_]*)$/;
+// Bracketed placeholders (checked against the lower-cased value).
+const BRACKETED_PLACEHOLDER_PATTERN = /<[^<>]*>|\{\{[^{}]*\}\}|\{[a-z_][a-z0-9_]*\}|\[[a-z_][a-z0-9_]*\]/;
+// Environment / template references — the safe way to name a secret in
+// source. This is the same expression the unquoted rule has always used,
+// now applied to the value of every filtered rule.
+const ENV_REFERENCE_PATTERN = /(process\.env|os\.environ|getenv\s*\(|\$[A-Z_{]|env\[)/;
+
+// Is this VALUE a placeholder / example / reference rather than a live
+// secret? Exported so the rule can be unit-tested on its own.
+export function isLikelyPlaceholder(value) {
+  const text = typeof value === 'string' ? value : String(value ?? '');
+  if (text.length === 0) return true;
+  const lower = text.toLowerCase();
+  if (MASKED_VALUE_PATTERN.test(lower)) return true;
+  if (BRACKETED_PLACEHOLDER_PATTERN.test(lower)) return true;
+  if (ENV_REFERENCE_PATTERN.test(text)) return true;
+  const tokens = lower.split(/[^a-z0-9]+/);
+  return tokens.some((token) => PLACEHOLDER_TOKENS.has(token));
+}
+
+// Should this one match of a secret pattern be skipped? The decision is made
+// on the matched value only. The structural rules are skipped for exactly
+// one value: AWS's documentation key. The filtered rules are skipped when
+// the value is a placeholder / example / reference.
+function isSuppressedSecretMatch(secret, match) {
+  const value = match[secret.valueGroup] || '';
+  if (secret.rule === 'possible-aws-key' && value === AWS_DOC_EXAMPLE_KEY) return true;
+  if (secret.valueFiltered && isLikelyPlaceholder(value)) return true;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,25 +451,27 @@ export function checkRiskyFiles(files) {
 
 // (d) Secret-like strings in added lines. One finding per (line, pattern)
 // match, attached to the exact file and line. The matched value is never
-// copied into the message.
+// copied into the message, and whether a match counts is decided on the
+// matched VALUE alone (isSuppressedSecretMatch) — never on the other words
+// of the line.
 export function checkSecretPatterns(files) {
   const findings = [];
   for (const file of files) {
     const addedLines = Array.isArray(file.addedLines) ? file.addedLines : [];
     for (const added of addedLines) {
-      const content = added.content || '';
+      const content = String((added && added.content) || '');
       for (const secret of SECRET_PATTERNS) {
-        if (!secret.pattern.test(content)) continue;
-        // AWS's own documentation example key is not a real secret.
-        if (secret.rule === 'possible-aws-key' && content.includes('EXAMPLE')) continue;
-        // Placeholder / example values are not live secrets.
-        if (secret.rule.startsWith('possible-secret-assignment') && isLikelyPlaceholder(content)) continue;
-        if (secret.rule === 'possible-bearer-token' && isLikelyPlaceholder(content)) continue;
-        // An unquoted "secret" that is really an environment reference
-        // (token = process.env.API_TOKEN, token = $TOKEN) is the safe way
-        // to reference a secret — it is not a secret in the source.
-        if (secret.rule === 'possible-secret-assignment-unquoted'
-          && /(process\.env|os\.environ|getenv\s*\(|\$[A-Z_{]|env\[)/.test(content)) continue;
+        // Every match on the line is examined: a line such as
+        // `password = "example"; api_key = "…"` holds both a placeholder
+        // and a real value, and the first must not hide the second. The
+        // finding is raised once per (line, pattern).
+        let flagged = false;
+        for (const match of content.matchAll(secret.patternGlobal)) {
+          if (isSuppressedSecretMatch(secret, match)) continue;
+          flagged = true;
+          break;
+        }
+        if (!flagged) continue;
         findings.push({
           severity: secret.severity,
           rule: secret.rule,
@@ -395,8 +487,9 @@ export function checkSecretPatterns(files) {
 
 // (e) Linked-issue guard. Runs only when the PR actually changes files:
 // with no files there is nothing to attach the finding to, and an empty PR
-// is not a risk. Evidence is the first changed file, line 1; the issue key
-// is named in the message, which is the reference to the work item.
+// gets no review at all (see runReview). Evidence is the first changed
+// file, line 1; the issue key is named in the message, which is the
+// reference to the work item.
 //
 // What this guard can and cannot do (Forge platform limitation, ECO-223):
 // a Forge Bitbucket app cannot read Jira at all, so the only issue keys we
@@ -427,6 +520,53 @@ export function checkLinkedIssues(files, linkedIssues) {
     line: 1,
     message: `Linked Jira issue key(s) found: ${keys}. The issue status cannot be verified — a Forge Bitbucket app cannot read Jira — so confirm the status yourself before merging.`,
   }];
+}
+
+// ---------------------------------------------------------------------------
+// Guard rail: per-file truncation (used by runReview).
+// ---------------------------------------------------------------------------
+// Returns the files as the secret check may scan them — each with at most
+// `maxLines` added lines — plus one record per file that was cut, so the
+// review can say exactly what it did not read. Pure: the input is not
+// mutated, and only addedLines is cut (every other check works on paths and
+// counts, which are not affected).
+export function limitDiffFiles(files, maxLines = MAX_ADDED_LINES_PER_FILE) {
+  const scannable = [];
+  const truncatedFiles = [];
+  for (const file of files) {
+    const addedLines = (file && Array.isArray(file.addedLines)) ? file.addedLines : [];
+    if (addedLines.length <= maxLines) {
+      scannable.push(file);
+      continue;
+    }
+    scannable.push({ ...file, addedLines: addedLines.slice(0, maxLines) });
+    // Evidence for the finding: the first line that was NOT checked.
+    const next = addedLines[maxLines];
+    const firstUnscannedLine = (next && Number.isInteger(next.line) && next.line >= 1)
+      ? next.line
+      : maxLines + 1;
+    truncatedFiles.push({
+      path: file.path,
+      scannedLines: maxLines,
+      totalLines: addedLines.length,
+      firstUnscannedLine,
+    });
+  }
+  return { files: scannable, truncatedFiles };
+}
+
+// The finding raised for a truncated file. Medium, not higher: a file this
+// size already triggers the "very large diff" finding, and the point of this
+// one is to say precisely which lines nobody looked at.
+function truncationFinding(truncated) {
+  const unscanned = truncated.totalLines - truncated.scannedLines;
+  return {
+    severity: 'medium',
+    rule: 'file-truncated',
+    file: truncated.path,
+    line: truncated.firstUnscannedLine,
+    message: `Only the first ${truncated.scannedLines} of ${truncated.totalLines} added lines were checked for secret-like strings — the remaining ${unscanned} line(s), from line ${truncated.firstUnscannedLine} on, are unscanned. Check them by hand.`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -488,10 +628,14 @@ export function scoreFindings(findings) {
   return Math.min(100, score);
 }
 
-export function decideVerdict(findings, riskScore) {
+// `options.partial` (optional) says the review could not scan everything.
+// Such a review is never "Ready": the unscanned part is unknown, not clean,
+// so a human has to look at it.
+export function decideVerdict(findings, riskScore, options = {}) {
   const severities = new Set(findings.map((finding) => finding.severity));
   if (severities.has('critical')) return 'Blocked';
   if (severities.has('high')) return 'Needs work';
+  if (options.partial === true) return 'Needs work';
   // Safety net: many medium findings add up to a PR that still needs a
   // human to look at it, even without a single high-severity item.
   if (riskScore >= 70) return 'Needs work';
@@ -509,25 +653,65 @@ function sortFindings(findings) {
   });
 }
 
+// Collapses findings that are identical in everything a reader sees
+// (severity, rule, file, line, message). Today's rules never produce such
+// twins; this keeps that true for future rules and for a diff that lists
+// the same path twice. Order is preserved, so the first (worst-placed) one
+// wins. Exported so the dedupe can be unit-tested on its own.
+export function dedupeFindings(findings) {
+  const seen = new Set();
+  const unique = [];
+  for (const finding of findings) {
+    const key = JSON.stringify([
+      finding.severity, finding.rule, finding.file, finding.line, finding.message,
+    ]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(finding);
+  }
+  return unique;
+}
+
 // ---------------------------------------------------------------------------
 // Main entry point: run the whole review over a diff + linked issues.
 // ---------------------------------------------------------------------------
 export function runReview(diff, linkedIssues) {
   const files = (diff && Array.isArray(diff.files)) ? diff.files : [];
   const summary = summarizeDiff(diff);
-  const findings = sortFindings([
+
+  // Guard rail: an empty diff gets NO verdict. There is nothing to review,
+  // and "Ready" would be a verdict made out of absent data — and a "Ready"
+  // comment for it would also have blocked every later re-review.
+  if (files.length === 0) {
+    return {
+      verdict: null,
+      riskScore: null,
+      findings: [],
+      summary,
+      partial: false,
+      truncatedFiles: [],
+      note: 'No verdict: this pull request changes no files, so there was nothing to review.',
+    };
+  }
+
+  const { files: scannableFiles, truncatedFiles } = limitDiffFiles(files);
+  const findings = dedupeFindings(sortFindings([
     ...checkDiffSize(summary),
     ...checkMissingTests(files),
     ...checkRiskyFiles(files),
-    ...checkSecretPatterns(files),
+    ...checkSecretPatterns(scannableFiles),
     ...checkLinkedIssues(files, linkedIssues),
-  ]);
+    ...truncatedFiles.map(truncationFinding),
+  ]));
   const riskScore = scoreFindings(findings);
+  const partial = truncatedFiles.length > 0;
   return {
-    verdict: decideVerdict(findings, riskScore),
+    verdict: decideVerdict(findings, riskScore, { partial }),
     riskScore,
     findings,
     summary,
+    partial,
+    truncatedFiles,
   };
 }
 
@@ -535,11 +719,12 @@ export function runReview(diff, linkedIssues) {
 // Honest entry point for the Forge handlers (resolver + actions).
 // The handlers only have real data once M1 wires them to the Bitbucket API.
 // Until then they must NOT pretend: if no diff was supplied, the result
-// says so in a `note` field and returns empty findings, instead of
-// inventing a review. When a payload *does* carry { diff, linkedIssues }
-// or { diff, prMeta } (used by tests and, later, by the fetch layer), the
-// engine runs for real — issue keys come from prMeta (branch / title /
-// description) when linkedIssues were not supplied directly.
+// says so in a `note` field and returns empty findings with no verdict,
+// instead of inventing a review. When a payload *does* carry
+// { diff, linkedIssues } or { diff, prMeta } (used by tests and, later, by
+// the fetch layer), the engine runs for real — issue keys come from prMeta
+// (branch / title / description) when linkedIssues were not supplied
+// directly.
 // ---------------------------------------------------------------------------
 export function reviewFromPayload(payload) {
   const input = (payload && typeof payload === 'object') ? payload : {};
@@ -549,6 +734,8 @@ export function reviewFromPayload(payload) {
       riskScore: null,
       findings: [],
       summary: { filesChanged: 0, linesAdded: 0, linesRemoved: 0, largestFiles: [] },
+      partial: false,
+      truncatedFiles: [],
       note: 'TODO (M1): no PR data supplied — wire the Bitbucket fetch (.asUser()) and pass { diff, prMeta } or { diff, linkedIssues } to run the engine.',
     };
   }

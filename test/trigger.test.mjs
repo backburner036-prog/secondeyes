@@ -422,16 +422,13 @@ describe('reviewPrWithClient', () => {
     assert.ok(client.posted[0].content.raw.includes('No Jira issue key'));
   });
 
-  it('reviews an empty PR and posts a Ready comment with no findings', async () => {
+  it('skips an empty PR: no invented Ready verdict, no comment (guard rail C)', async () => {
     const client = mockClient({ diffstat: [], diff: '' });
     const result = await reviewPrWithClient(client, prEvent());
     assert.equal(result.ok, true);
-    assert.equal(result.verdict, 'Ready');
-    assert.equal(result.riskScore, 0);
-    assert.equal(result.findings, 0);
-    assert.equal(client.posted.length, 1);
-    assert.ok(client.posted[0].content.raw.includes('Ready (risk 0/100)'));
-    assert.ok(client.posted[0].content.raw.includes('No findings'));
+    assert.equal(result.skipped, 'empty-diff');
+    assert.equal(result.verdict, undefined);
+    assert.equal(client.posted.length, 0);
   });
 
   it('flags a secret-like added line (high) and never copies the value into the comment', async () => {
@@ -492,8 +489,10 @@ describe('reviewPrWithClient', () => {
     assert.equal(result.ok, true);
     assert.equal(result.skipped, 'already-reviewed');
     assert.equal(client.posted.length, 0);
-    // The diff was never fetched: the dedupe check happens first.
-    assert.ok(!client.calls.some((call) => call.route.endsWith('/diff')));
+    // Fingerprint dedupe (guard rail D) must review first to know whether
+    // findings changed, so the diff IS fetched — but nothing is re-posted
+    // next to a legacy review comment it cannot compare.
+    assert.ok(client.calls.some((call) => call.route.endsWith('/diff')));
   });
 
   it('skips posting when the PR is no longer open', async () => {

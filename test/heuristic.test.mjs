@@ -459,11 +459,14 @@ describe('runReview end to end', () => {
     assertAllFindingsHaveEvidence(result.findings);
   });
 
-  it('an empty PR returns an empty, honest result', () => {
+  it('an empty PR returns an empty, honest result — NO verdict, never "Ready"', () => {
     const result = runReview({ files: [] }, []);
-    assert.equal(result.verdict, 'Ready');
-    assert.equal(result.riskScore, 0);
+    assert.equal(result.verdict, null);
+    assert.equal(result.riskScore, null);
     assert.deepEqual(result.findings, []);
+    assert.equal(result.partial, false);
+    assert.deepEqual(result.truncatedFiles, []);
+    assert.ok(result.note);
   });
 });
 
