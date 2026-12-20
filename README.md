@@ -12,8 +12,8 @@ SecondEyes is an Atlassian Forge app for Bitbucket that reviews pull requests wh
 - **PR overview panel** — a verdict (Ready / Needs work / Blocked), a risk score out of 100, and findings with exact file and line references, shown directly on the pull request page.
 - **Automatic review comment** — a Forge trigger reviews each newly opened pull request and posts the verdict, risk score, and findings as a comment on the PR. A failed run is reported as a failure, never as a review.
 - **Five deterministic checks** — missing tests for changed source files, missing linked Jira issue keys, oversized diffs, risky files, and secret-like strings in the diff (reported by location, never by value).
-- **Rovo agent** — "SecondEyes Reviewer" is declared in the manifest to review a pull request or answer questions about it in Rovo chat, with four read-only actions, and its prompt requires a file, line, or issue key for every claim and forbids stating a Jira status.
-- **MCP tools** — the same four actions are exposed as an MCP server ("SecondEyes MCP"): `review-pull-request`, `list-open-pull-requests`, `get-pr-diff-summary`, `get-linked-jira-issues`. An external AI client or coding agent calls them to read Bitbucket data through the same fetch layer the panel and trigger use.
+- **Rovo agent** — "SecondEyes Reviewer" reviews a pull request or answers questions about it in Rovo chat, with four read-only actions, and its prompt requires a file, line, or issue key for every claim and forbids stating a Jira status. Because Bitbucket workspace scopes and Jira site scopes cannot live in one Forge app, the Rovo surface ships as a companion app installed on the Jira site; live invocation of all four actions was verified in Rovo Chat on our demo site on 20 Dec 2026 (see Limitations).
+- **MCP tools** — the same four actions are exposed as an MCP server ("SecondEyes MCP"): `review-pull-request`, `list-open-pull-requests`, `get-pr-diff-summary`, `get-linked-jira-issues`. Tool exposure to MCP-compatible apps is enabled in Atlassian Administration; an OAuth invocation from an external MCP client has not yet been exercised end to end (see Limitations).
 
 ## How it works
 
@@ -75,16 +75,16 @@ If any step fails, the trigger returns `{ ok: false, reason }` and logs the erro
 3. The panel shows the verdict, risk score, and findings.
 4. If the fetch fails, the resolver returns no verdict and a note saying the PR could not be fetched. It never falls back to a placeholder "Ready".
 
-### 3. Rovo agent — review and Q&A in chat (declared surface)
+### 3. Rovo agent — review and Q&A in chat (live-verified via companion app)
 
-1. In Rovo chat, the user starts **SecondEyes Reviewer** (declared in `manifest.yml`; agent visibility depends on the site's Rovo configuration) (starters: "Review this pull request", "Is this PR ready to merge?", "What did this PR miss?").
+1. In Rovo chat, the user starts **SecondEyes Reviewer** (companion app installed on the Jira site, since Bitbucket workspace scopes and Jira site scopes cannot be combined in one Forge app) (starters: "Review this pull request", "Is this PR ready to merge?", "What did this PR miss?").
 2. The agent calls its actions: `get-pr-diff-summary`, then `get-linked-jira-issues`, then `review-pull-request`.
 3. It presents the verdict, the risk score, and the findings ordered by severity, with files and lines.
 4. Its prompt forbids inventing a file, a line number, or an issue key, and forbids stating a Jira issue's status — the app cannot read Jira, so the agent must say the status is unverified.
 
 The agent also carries a Rovo skill, `secondeyes-playbook`, loaded from `skills/secondeyes-playbook/`.
 
-### 4. MCP — the same actions as tools (declared surface)
+### 4. MCP — the same actions as tools (exposure enabled, client invocation unverified)
 
 Each action is declared once in `manifest.yml` and consumed twice: by the Rovo agent and by the `rovo:mcp` module ("SecondEyes MCP"). An AI client calls a tool; Forge invokes the same handler, which resolves the inputs, reads through `api.asApp()`, and returns the result.
 
@@ -168,7 +168,7 @@ Stated plainly, because a review tool is only useful if you know when not to tru
 - **Jira status is never verified.** The app reads no Jira data. Issue keys are extracted by pattern from the branch name, title, and description, and every status is the literal `unknown`. The manifest records this as a platform limitation (ECO-223).
 - **Reads are made as the app, not as the user.** Results reflect where the app is installed and its scopes, not the permissions of the person asking. There is no per-user option yet.
 - **Lists are capped.** `list-open-pull-requests` reads at most 10 pages of 100 and reports `truncated: true` when it stops early.
-- **Live-verified surfaces: the panel and the trigger.** On 20 Dec 2026 the PR panel rendered a fresh review from live data (Needs work, 40/100, findings with file and line) on the public demo PR, matching the trigger comment. The four actions are implemented against the same fetch layer, covered by unit tests, and deployed to production, but a live Rovo-agent or remote-MCP invocation has not yet been exercised end to end: the Rovo agent was not visible in the test site's Rovo configuration, and the remote MCP endpoint requires an MCP client to start OAuth. Private-repository reads in every configuration and Bitbucket's asynchronous diff response (HTTP 202) for very large diffs are also unverified.
+- **Live-verified surfaces: the panel, the trigger, and the Rovo agent.** On 20 Dec 2026 the PR panel rendered a fresh review from live data (Needs work, 40/100, findings with file and line) on the public demo PR, matching the trigger comment. The same day, the companion "SecondEyes Reviewer" app (development v2.0.0, installed on our Jira demo site) was invoked live in Rovo Chat and all four actions returned real data: review of PR #2 (Needs work, 40/100, findings at README.md:1 and src/bulk-import.js:1), open PR list (#1 and #2), diff summary (2 files, +285/-0), and linked Jira issues (honestly empty). The companion reads public repositories through the public Bitbucket API; private-repository reads remain served by the panel and trigger of the main app. MCP tool exposure ("Expose tools to MCP-compatible apps") is enabled in Atlassian Administration, but an OAuth invocation from an external MCP client has not yet been exercised end to end — the consent screen did not appear in our test — so we do not claim it. Bitbucket's asynchronous diff response (HTTP 202) for very large diffs is also unverified.
 
 ## Repository layout
 
