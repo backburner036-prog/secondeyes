@@ -293,7 +293,7 @@ describe('resolveActionTarget', () => {
 // --- fetch layer (src/trigger.js) -------------------------------------------
 
 
-const nextPage = (page) => `https://api.bitbucket.org/2.0/repositories/ws/repo/pullrequests?state=OPEN&pagelen=100&page=${page}`;
+const nextPage = (page) => `https://api.bitbucket.org/2.0/repositories/ws/repo/pullrequests?state=OPEN&pagelen=50&page=${page}`;
 const listPr = (id, createdOn) => ({ id, title: `PR ${id}`, state: 'OPEN', created_on: createdOn });
 
 
@@ -337,6 +337,10 @@ describe('fetchOpenPullRequests', () => {
     assert.equal(client.calls.length, 1);
     assert.ok(client.calls[0].route.includes('/repositories/ws/repo/pullrequests?'));
     assert.ok(client.calls[0].route.includes('state=OPEN'));
+    // The list endpoint rejects pagelen=100 (400 Invalid pagelen, verified
+    // live 20 Dec 2026); 50 is its maximum.
+    assert.ok(client.calls[0].route.includes('pagelen=50'));
+    assert.ok(!client.calls[0].route.includes('pagelen=100'));
   });
 
 

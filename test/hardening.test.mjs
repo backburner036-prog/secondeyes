@@ -1020,7 +1020,7 @@ describe('F. action outputs the playbook relies on', () => {
       pages += 1;
       return jsonResponse({
         values: [{ id: pages, title: `PR ${pages}`, state: 'OPEN' }],
-        next: `https://api.bitbucket.org/2.0/repositories/team/app/pullrequests?state=OPEN&pagelen=100&page=${pages + 1}`,
+        next: `https://api.bitbucket.org/2.0/repositories/team/app/pullrequests?state=OPEN&pagelen=50&page=${pages + 1}`,
       });
     });
     const result = await fetchOpenPullRequests(cutOff, SLUG_TARGET);

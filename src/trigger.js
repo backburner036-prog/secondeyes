@@ -729,11 +729,13 @@ function oldestFirst(a, b) {
 
 
 // List the open pull requests of one repository, oldest first. The list
-// endpoint is paginated; every page is followed (at most 10 × 100) and the
+// endpoint is paginated; every page is followed (at most 10 × 50 —
+// pagelen=100 is rejected with 400 "Invalid pagelen" on this endpoint,
+// verified live 20 Dec 2026; diffstat accepts 100) and the
 // result is sorted here, so "oldest first" holds whatever order the API
 // returns. When pages remained, `truncated` says so.
 export async function fetchOpenPullRequests(client, target) {
-  const first = route`/2.0/repositories/${target.workspace}/${target.repository}/pullrequests?state=OPEN&pagelen=100`;
+  const first = route`/2.0/repositories/${target.workspace}/${target.repository}/pullrequests?state=OPEN&pagelen=50`;
   const { values, truncated } = await fetchPages(client, first, 10);
   const pullRequests = values
     .filter((pr) => pr && typeof pr === 'object')
