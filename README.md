@@ -11,7 +11,7 @@ SecondEyes is an Atlassian Forge app for Bitbucket that reviews pull requests wh
 
 - **PR overview panel** — a verdict (Ready / Needs work / Blocked), a risk score out of 100, and findings with exact file and line references, shown directly on the pull request page.
 - **Automatic review comment** — a Forge trigger reviews each newly opened pull request and posts the verdict, risk score, and findings as a comment on the PR. A failed run is reported as a failure, never as a review.
-- **Five deterministic checks** — missing tests for changed source files, missing linked Jira issue keys, oversized diffs, risky files, and secret-like strings in the diff (reported by location, never by value).
+- **Five deterministic checks** — missing tests for changed source files, missing linked Jira issue keys, oversized diffs, risky files, and secret-like strings in the diff (reported by location, never by value). A changed file counts as a test file when it sits in a `test`, `tests`, `__tests__`, `spec`, or `e2e` directory at any depth — including a top-level one, as in `test/helpers.js` — or is named like `*.test.js`, `*.spec.js`, `test_*.py`, `*_test.go`, `*_test.rb`, or `*Test.java`.
 - **Rovo agent** — "SecondEyes Reviewer" reviews a pull request or answers questions about it in Rovo chat, with four read-only actions, and its prompt requires a file, line, or issue key for every claim and forbids stating a Jira status. Because Bitbucket workspace scopes and Jira site scopes cannot live in one Forge app, the Rovo surface ships as a companion app installed on the Jira site; live invocation of all four actions was verified in Rovo Chat on our demo site on 20 Dec 2026 (see Limitations).
 - **MCP tools** — the same four actions are exposed as an MCP server ("SecondEyes MCP"): `review-pull-request`, `list-open-pull-requests`, `get-pr-diff-summary`, `get-linked-jira-issues`. Tool exposure to MCP-compatible apps is enabled in Atlassian Administration; an OAuth invocation from an external MCP client has not yet been exercised end to end (see Limitations).
 
@@ -142,7 +142,7 @@ npm test        # node --test: engine, handlers, trigger, MCP actions
 npm run lint    # forge lint
 ```
 
-`npm test` runs `node --test` on five files: `test/heuristic.test.mjs`, `test/handlers.test.mjs`, `test/trigger.test.mjs`, `test/mcp-actions.test.mjs`, and `test/hardening.test.mjs`. It runs on plain Node — nothing is deployed. 187 tests at the time of writing, all passing.
+`npm test` runs `node --test` on five files: `test/heuristic.test.mjs`, `test/handlers.test.mjs`, `test/trigger.test.mjs`, `test/mcp-actions.test.mjs`, and `test/hardening.test.mjs`. It runs on plain Node — nothing is deployed. 190 tests at the time of writing, all passing.
 
 The engine has no Forge imports, so a new check can be written and tested without the platform. The trigger logic is testable the same way: `reviewPrWithClient(client, event)` takes the Bitbucket client as an argument.
 

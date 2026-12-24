@@ -112,7 +112,7 @@ const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3 };
 // repo can hold any of them, and a missed test file would cause a false
 // "missing tests" finding.
 // ---------------------------------------------------------------------------
-const TEST_PATH_HINTS = ['/test/', '/tests/', '/__tests__/', '/spec/', '/e2e/'];
+const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__', 'spec', 'e2e']);
 const TEST_FILE_PATTERNS = [
   /\.test\.[a-z]+$/i, // foo.test.js, foo.test.ts
   /\.spec\.[a-z]+$/i, // foo.spec.js
@@ -134,7 +134,12 @@ const CODE_EXTENSIONS = [
 // a README should not trigger "missing tests".
 export function isTestFile(path) {
   const lower = path.toLowerCase();
-  if (TEST_PATH_HINTS.some((hint) => lower.includes(hint))) return true;
+  // Directory names are matched segment by segment, not as a '/test/'
+  // substring: a repo-relative path such as 'test/helpers.js' has no leading
+  // slash, and the same holds for 'tests/', 'spec/', 'e2e/'. Only directory
+  // segments count, so a file named 'test' is not a test file by itself.
+  const directories = lower.split('/').slice(0, -1);
+  if (directories.some((segment) => TEST_DIR_NAMES.has(segment))) return true;
   // File-name patterns are checked against the last path segment only, so a
   // folder literally named "test_foo.py" cannot cause a false positive.
   const fileName = path.split('/').pop();
