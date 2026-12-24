@@ -108,6 +108,22 @@ describe('file classification', () => {
     assert.equal(isSourceFile('README.md'), false);
     assert.equal(isSourceFile('config.yaml'), false);
   });
+
+  it('recognises a top-level test directory in repo-relative paths', () => {
+    assert.equal(isTestFile('test/helpers.js'), true);
+    assert.equal(isSourceFile('test/helpers.js'), false);
+    assert.equal(isTestFile('tests/helpers.js'), true);
+    assert.equal(isTestFile('test/unit/helpers.js'), true);
+    assert.equal(isTestFile('spec/helpers.js'), true);
+    assert.equal(isTestFile('e2e/login.js'), true);
+  });
+
+  it('does not treat a name that merely contains "test" as a test directory', () => {
+    assert.equal(isTestFile('src/contest/helpers.js'), false);
+    assert.equal(isTestFile('src/latest/helpers.js'), false);
+    assert.equal(isTestFile('test.js'), false);
+    assert.equal(isSourceFile('src/contest/helpers.js'), true);
+  });
 });
 
 describe('checkDiffSize (a)', () => {
@@ -151,6 +167,14 @@ describe('checkMissingTests (b)', () => {
     const findings = checkMissingTests([
       file('src/auth.js', 50),
       file('src/auth.test.js', 20),
+    ]);
+    assert.deepEqual(findings, []);
+  });
+
+  it('stays quiet when the test change is under a top-level test directory', () => {
+    const findings = checkMissingTests([
+      file('src/auth.js', 50),
+      file('test/helpers.js', 20),
     ]);
     assert.deepEqual(findings, []);
   });
