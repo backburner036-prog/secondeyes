@@ -1,5 +1,8 @@
 # SecondEyes — Bitbucket PR Review Copilot
 
+**Docs:** [FAQ](FAQ.md) · [AGENTS.md](AGENTS.md) · [CHANGELOG](CHANGELOG.md)
+
+
 SecondEyes is an Atlassian Forge app for Bitbucket that reviews pull requests where reviewers already work: on the pull request page, in a Rovo chat, and — through Atlassian MCP (the `rovo:mcp` module) — from the AI client or coding agent a developer already uses. It was built for [Codegeist 2026](https://codegeist2026.devpost.com/).
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
