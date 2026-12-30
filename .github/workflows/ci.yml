@@ -14,3 +14,5 @@ jobs:
       - run: npm ci
       - name: Test
         run: npm test
+      - name: Repository smoke check
+        run: python3 tests/smoke.py
