@@ -261,6 +261,38 @@ describe('checkSecretPatterns (d)', () => {
     assert.equal(findings[0].rule, 'possible-private-key');
   });
 
+  it('flags every real private-key marker, including encrypted and PGP blocks', () => {
+    // The armor lines below are the ones `openssl`, `ssh-keygen` and
+    // `gpg --export-secret-keys` actually write; no key material follows.
+    const findings = checkSecretPatterns([
+      file('keys/id_pkcs8.pem', 4, 0, [
+        line(1, '-----BEGIN PRIVATE KEY-----'),
+        line(2, '-----BEGIN ENCRYPTED PRIVATE KEY-----'),
+        line(3, '-----BEGIN SSH2 ENCRYPTED PRIVATE KEY-----'),
+        line(4, '-----BEGIN PGP PRIVATE KEY BLOCK-----'),
+      ]),
+    ]);
+    assert.deepEqual(findings.map((finding) => [finding.line, finding.rule, finding.severity]), [
+      [1, 'possible-private-key', 'critical'],
+      [2, 'possible-private-key', 'critical'],
+      [3, 'possible-private-key', 'critical'],
+      [4, 'possible-private-key', 'critical'],
+    ]);
+  });
+
+  it('does not flag public keys, certificates, PGP messages or PGP signatures', () => {
+    const findings = checkSecretPatterns([
+      file('docs/keys.md', 5, 0, [
+        line(1, '-----BEGIN PUBLIC KEY-----'),
+        line(2, '-----BEGIN CERTIFICATE-----'),
+        line(3, '-----BEGIN SSH2 PUBLIC KEY-----'),
+        line(4, '-----BEGIN PGP MESSAGE-----'),
+        line(5, '-----BEGIN PGP SIGNATURE-----'),
+      ]),
+    ]);
+    assert.deepEqual(findings, []);
+  });
+
   it('flags GitHub and Slack tokens as critical', () => {
     const findings = checkSecretPatterns([
       file('src/ci.js', 2, 0, [
@@ -461,6 +493,29 @@ describe('runReview end to end', () => {
     assert.ok(result.findings.some((f) => f.rule === 'possible-aws-key'));
     assert.ok(!JSON.stringify(result).includes(secret),
       'review output must not contain the secret value');
+    assertAllFindingsHaveEvidence(result.findings);
+  });
+
+  it('a committed PGP or encrypted private key blocks the PR instead of passing as Ready', () => {
+    // Tests and a linked issue are present, so before the pattern fix the
+    // only finding was the low "status unverified" note and the verdict was
+    // "Ready" — for a PR that commits a private key.
+    const result = runReview(
+      {
+        files: [
+          file('src/sign.js', 4, 0, [line(1, 'export function sign() {}')]),
+          file('src/sign.test.js', 20),
+          file('keys/private.asc', 1, 0, [line(1, '-----BEGIN PGP PRIVATE KEY BLOCK-----')]),
+        ],
+      },
+      [{ key: 'PROJ-4', status: 'unknown', source: 'branch' }],
+    );
+    assert.equal(result.verdict, 'Blocked');
+    const finding = result.findings.find((item) => item.rule === 'possible-private-key');
+    assert.ok(finding, 'the PGP private key must be reported');
+    assert.equal(finding.severity, 'critical');
+    assert.equal(finding.file, 'keys/private.asc');
+    assert.equal(finding.line, 1);
     assertAllFindingsHaveEvidence(result.findings);
   });
 

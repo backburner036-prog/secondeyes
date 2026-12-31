@@ -145,7 +145,7 @@ npm test        # node --test: engine, handlers, trigger, MCP actions
 npm run lint    # forge lint
 ```
 
-`npm test` runs `node --test` on five files: `test/heuristic.test.mjs`, `test/handlers.test.mjs`, `test/trigger.test.mjs`, `test/mcp-actions.test.mjs`, and `test/hardening.test.mjs`. It runs on plain Node — nothing is deployed. 190 tests at the time of writing, all passing.
+`npm test` runs `node --test` on five files: `test/heuristic.test.mjs`, `test/handlers.test.mjs`, `test/trigger.test.mjs`, `test/mcp-actions.test.mjs`, and `test/hardening.test.mjs`. It runs on plain Node — nothing is deployed. 193 tests at the time of writing, all passing.
 
 The engine has no Forge imports, so a new check can be written and tested without the platform. The trigger logic is testable the same way: `reviewPrWithClient(client, event)` takes the Bitbucket client as an argument.
 
