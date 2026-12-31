@@ -124,6 +124,28 @@ describe('file classification', () => {
     assert.equal(isTestFile('test.js'), false);
     assert.equal(isSourceFile('src/contest/helpers.js'), true);
   });
+
+  it('recognises camel-case test class names in other languages', () => {
+    assert.equal(isTestFile('src/FooTest.kt'), true);
+    assert.equal(isTestFile('app/FooTests.swift'), true);
+    assert.equal(isTestFile('src/FooTest.cs'), true);
+    assert.equal(isTestFile('src/FooTest.php'), true);
+    assert.equal(isTestFile('src/FooSpec.scala'), true);
+    assert.equal(isTestFile('src/FooTest.java'), true);
+    assert.equal(isSourceFile('src/FooTest.kt'), false);
+    assert.equal(isSourceFile('src/FooSpec.scala'), false);
+  });
+
+  it('does not treat a lowercase "test" inside an ordinary word as a test class', () => {
+    // The marker must be the capitalised camel-case word ("Test", "Tests",
+    // "Spec", "Specs"); "Contest.java" ends in a lowercase "test".
+    assert.equal(isTestFile('src/Contest.java'), false);
+    assert.equal(isSourceFile('src/Contest.java'), true);
+    assert.equal(isTestFile('src/Contest.kt'), false);
+    assert.equal(isTestFile('src/latest.php'), false);
+    // ... and the suffix only counts on a code file, not on a doc.
+    assert.equal(isTestFile('docs/Test.md'), false);
+  });
 });
 
 describe('checkDiffSize (a)', () => {
@@ -177,6 +199,28 @@ describe('checkMissingTests (b)', () => {
       file('test/helpers.js', 20),
     ]);
     assert.deepEqual(findings, []);
+  });
+
+  it('counts a test class in another language as a test change', () => {
+    // These names used to be classified as source files, so a PR that did
+    // ship tests was still flagged with the false "missing tests" finding.
+    for (const testPath of [
+      'src/FooTest.kt', 'app/FooTests.swift', 'src/FooTest.cs',
+      'src/FooTest.php', 'src/FooSpec.scala',
+    ]) {
+      assert.deepEqual(
+        checkMissingTests([file('src/auth.js', 50), file(testPath, 20)]),
+        [],
+        `${testPath} must count as a test file`,
+      );
+    }
+  });
+
+  it('still flags a PR whose only test-like name is Contest.java', () => {
+    const findings = checkMissingTests([file('src/Contest.java', 50)]);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].rule, 'missing-tests');
+    assert.equal(findings[0].file, 'src/Contest.java');
   });
 
   it('stays quiet when only docs changed', () => {
@@ -413,6 +457,19 @@ describe('extractIssueKeys / extractLinkedIssues', () => {
 
   it('does not mistake UTF-8 for an issue key', () => {
     assert.deepEqual(extractIssueKeys('switch encoding to UTF-8'), []);
+  });
+
+  it('does not mistake hash, CVE, and RFC identifiers for issue keys', () => {
+    assert.deepEqual(extractIssueKeys('hash with SHA-256 instead of SHA-1'), []);
+    assert.deepEqual(extractIssueKeys('patches CVE-2021-44228'), []);
+    assert.deepEqual(extractIssueKeys('follows RFC-2119 wording'), []);
+  });
+
+  it('still extracts a real issue key from text full of lookalikes', () => {
+    assert.deepEqual(
+      extractIssueKeys('ABC-123: harden digests (SHA-256, CVE-2021-44228, RFC-2119)'),
+      ['ABC-123'],
+    );
   });
 
   it('accepts the prMeta shape used by the handlers', () => {

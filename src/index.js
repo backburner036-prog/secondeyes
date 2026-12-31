@@ -207,9 +207,13 @@ export async function onPrOpened(event, _context) {
 function describeEventForLog(event) {
   const input = (event && typeof event === 'object') ? event : {};
   const data = (input.event && typeof input.event === 'object') ? input.event : input;
-  const prId = (data.pullrequest && data.pullrequest.id !== 'undefined')
-    ? data.pullrequest.id
-    : '?';
+  // A missing id must read as "?", not as "PR #undefined". The old check
+  // compared the id against the STRING 'undefined', which a missing id
+  // never equals, so the log said "PR #undefined".
+  const rawId = data.pullrequest ? data.pullrequest.id : undefined;
+  const usableId = (typeof rawId === 'number' && Number.isFinite(rawId))
+    || (typeof rawId === 'string' && rawId.trim() !== '');
+  const prId = usableId ? rawId : '?';
   const repo = (data.repository && typeof data.repository.full_name === 'string')
     ? data.repository.full_name
     : 'unknown repo';
