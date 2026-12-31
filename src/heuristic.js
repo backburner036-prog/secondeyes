@@ -230,7 +230,15 @@ const SECRET_PATTERNS = [
   {
     rule: 'possible-private-key',
     severity: 'critical',
-    pattern: /-----BEGIN (RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----/,
+    // PEM-style private-key armor: PKCS#8 ("PRIVATE KEY"), encrypted PKCS#8
+    // ("ENCRYPTED PRIVATE KEY", what `openssl genpkey -aes256` writes),
+    // PKCS#1/DSA/EC ("RSA PRIVATE KEY"), OpenSSH, SSH2 and PGP
+    // ("PGP PRIVATE KEY BLOCK"). The key type is matched as a run of
+    // uppercase words rather than an alternation, because PGP's real marker
+    // ends in " BLOCK" and a "PGP " alternative can never match it. Public
+    // keys, certificates, PGP messages and PGP signatures carry no
+    // "PRIVATE KEY" and are not reported.
+    pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/,
     valueGroup: 0,
     message: 'Private key material in an added line — never commit private keys; rotate the key if it was ever real.',
   },
