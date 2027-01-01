@@ -9,6 +9,23 @@ import { onPrOpened } from '../src/index.js';
 // getReview logic as index.js, and a load failure here would break the app.
 import { handler as panelHandler } from '../src/resolvers/index.js';
 
+// Runs `fn` with console.log / console.error captured, so a test can read
+// what the trigger would print to `forge logs`. Output is swallowed.
+async function captureLogs(fn) {
+  const captured = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = (...args) => captured.push(args.join(' '));
+  console.error = (...args) => captured.push(args.join(' '));
+  try {
+    await fn();
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+  }
+  return captured;
+}
+
 
 describe('onPrOpened trigger', () => {
   it('fails honestly when called without an event', async () => {
@@ -16,6 +33,25 @@ describe('onPrOpened trigger', () => {
     assert.equal(result.ok, false);
     assert.equal(typeof result.reason, 'string');
     assert.ok(result.reason.length > 0);
+  });
+
+  it('logs "?" rather than "undefined" when the event carries no PR id', async () => {
+    const logged = await captureLogs(() => onPrOpened({
+      event: { pullrequest: { title: 'no id here' }, repository: { full_name: 'acme/repo' } },
+    }, {}));
+    assert.ok(logged.length > 0, 'the trigger must log something');
+    for (const entry of logged) {
+      assert.ok(!entry.includes('undefined'),
+        `log line must not contain "undefined": ${entry}`);
+    }
+    assert.ok(logged[0].includes('PR #? in acme/repo'), logged[0]);
+  });
+
+  it('logs the real PR id and repo slug when the event carries them', async () => {
+    const logged = await captureLogs(() => onPrOpened({
+      event: { pullrequest: { id: 7 }, repository: { full_name: 'acme/repo' } },
+    }, {}));
+    assert.ok(logged[0].includes('PR #7 in acme/repo'), logged[0]);
   });
 });
 

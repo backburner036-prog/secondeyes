@@ -120,8 +120,16 @@ const TEST_FILE_PATTERNS = [
   // because the path is checked segment by segment below)
   /_test\.go$/i, // foo_test.go
   /_test\.[a-z]+$/i, // foo_test.rb, foo_test.py
-  /Test\.java$/i, // FooTest.java
 ];
+
+// Camel-case test class names: FooTest.java, FooTest.kt, FooTests.swift,
+// FooTest.cs, FooTest.php, FooSpec.scala. The marker is matched on the
+// original case on purpose — it must be the capitalised word "Test",
+// "Tests", "Spec" or "Specs", so an ordinary name such as "Contest.java"
+// (lowercase "test" inside a word) is not a test file. The group holds the
+// extension, which is checked against CODE_EXTENSIONS so a doc named
+// "Test.md" is not treated as a test file either.
+const TEST_CLASS_PATTERN = /(?:Test|Tests|Spec|Specs)(\.[A-Za-z0-9]+)$/;
 
 const CODE_EXTENSIONS = [
   '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
@@ -143,7 +151,9 @@ export function isTestFile(path) {
   // File-name patterns are checked against the last path segment only, so a
   // folder literally named "test_foo.py" cannot cause a false positive.
   const fileName = path.split('/').pop();
-  return TEST_FILE_PATTERNS.some((pattern) => pattern.test(fileName));
+  if (TEST_FILE_PATTERNS.some((pattern) => pattern.test(fileName))) return true;
+  const testClass = fileName.match(TEST_CLASS_PATTERN);
+  return Boolean(testClass) && CODE_EXTENSIONS.includes(testClass[1].toLowerCase());
 }
 
 export function isSourceFile(path) {
@@ -591,17 +601,23 @@ function truncationFinding(truncated) {
 // starting with a letter) + '-' + a number, e.g. PROJ-123, ABC-9. The
 // pattern is matched case-insensitively and the result is upper-cased,
 // because branch names are often lowercase (feature/proj-123-login).
-// Known non-issue lookalikes are excluded: "UTF-8" is an encoding, not a
-// Jira key.
+// Known non-issue lookalikes are excluded by their project-key prefix:
+// "UTF-8" is an encoding, "SHA-256" a digest, "CVE-2021" (of
+// CVE-2021-44228) and "RFC-2119" security and standards identifiers. The
+// list is kept deliberately short: every prefix in it can also hide a real
+// project key, so only identifiers that show up in ordinary PR text go in.
 const ISSUE_KEY_PATTERN = /\b[A-Z][A-Z0-9]{1,9}-\d+\b/gi;
-const NOT_ISSUE_KEYS = new Set(['UTF-8']);
+const NOT_ISSUE_KEY_PREFIXES = new Set(['UTF', 'SHA', 'CVE', 'RFC']);
 
 export function extractIssueKeys(text) {
   if (typeof text !== 'string' || text.length === 0) return [];
   const found = [];
   for (const match of text.matchAll(ISSUE_KEY_PATTERN)) {
     const key = match[0].toUpperCase();
-    if (NOT_ISSUE_KEYS.has(key)) continue;
+    // The prefix is everything before the last '-' ("CVE-2021-44228" is
+    // matched as "CVE-2021", so its prefix is still "CVE").
+    const prefix = key.slice(0, key.lastIndexOf('-'));
+    if (NOT_ISSUE_KEY_PREFIXES.has(prefix)) continue;
     if (!found.includes(key)) found.push(key);
   }
   return found;
